@@ -41,3 +41,5 @@ plugins/
 
 # teamwork
 .teamwork
+
+tmp/

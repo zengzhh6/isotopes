@@ -1,9 +1,12 @@
 // src/api/routes.test.ts — Unit tests for REST route handlers
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import http from "node:http";
 import { ApiServer } from "./server.js";
 import { CronScheduler } from "../automation/cron-job.js";
+import type { ConfigReloader } from "../workspace/config-reloader.js";
+import type { SessionStore } from "../core/types.js";
+import type { UsageTracker } from "../core/usage-tracker.js";
 
 function request(
   port: number,
@@ -207,6 +210,173 @@ describe("API routes", () => {
       expect(status).toBe(200);
       const body = data as { cronJobs: number };
       expect(body.cronJobs).toBe(1);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Tests for config, usage, and sessions with deps
+// ---------------------------------------------------------------------------
+
+describe("API routes — config, usage, sessions", () => {
+  let server: ApiServer;
+  let cronScheduler: CronScheduler;
+
+  afterEach(async () => {
+    await server.stop();
+  });
+
+  function getPort(): number {
+    const addr = server.address();
+    if (!addr) throw new Error("Server not listening");
+    return addr.port;
+  }
+
+  describe("GET /api/config with configReloader", () => {
+    it("returns config when configReloader is provided", async () => {
+      cronScheduler = new CronScheduler();
+      const mockConfig = { agents: [], provider: { model: "test" } };
+      const configReloader = {
+        getConfig: vi.fn().mockReturnValue(mockConfig),
+      } as unknown as ConfigReloader;
+
+      server = new ApiServer({ port: 0 }, { cronScheduler, configReloader });
+      await server.start();
+
+      const { status, data } = await request(getPort(), "GET", "/api/config");
+      expect(status).toBe(200);
+      expect(data).toEqual(mockConfig);
+    });
+
+    it("returns 503 when configReloader returns null", async () => {
+      cronScheduler = new CronScheduler();
+      const configReloader = {
+        getConfig: vi.fn().mockReturnValue(null),
+      } as unknown as ConfigReloader;
+
+      server = new ApiServer({ port: 0 }, { cronScheduler, configReloader });
+      await server.start();
+
+      const { status, data } = await request(getPort(), "GET", "/api/config");
+      expect(status).toBe(503);
+      expect((data as { error: string }).error).toContain("not yet loaded");
+    });
+  });
+
+  describe("GET /api/usage", () => {
+    it("returns default zeros when no usageTracker is provided", async () => {
+      cronScheduler = new CronScheduler();
+      server = new ApiServer({ port: 0 }, { cronScheduler });
+      await server.start();
+
+      const { status, data } = await request(getPort(), "GET", "/api/usage");
+      expect(status).toBe(200);
+      const body = data as Record<string, number>;
+      expect(body).toEqual({
+        totalTokens: 0,
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        cost: 0,
+        turns: 0,
+      });
+    });
+
+    it("returns usage data from usageTracker", async () => {
+      cronScheduler = new CronScheduler();
+      const usageData = {
+        totalTokens: 5000,
+        input: 3000,
+        output: 2000,
+        cacheRead: 1000,
+        cacheWrite: 500,
+        cost: 0.05,
+        turns: 10,
+      };
+      const usageTracker = {
+        getGlobal: vi.fn().mockReturnValue(usageData),
+        getSession: vi.fn(),
+      } as unknown as UsageTracker;
+
+      server = new ApiServer({ port: 0 }, { cronScheduler, usageTracker });
+      await server.start();
+
+      const { status, data } = await request(getPort(), "GET", "/api/usage");
+      expect(status).toBe(200);
+      expect(data).toEqual(usageData);
+    });
+
+    it("returns response with expected field names", async () => {
+      cronScheduler = new CronScheduler();
+      server = new ApiServer({ port: 0 }, { cronScheduler });
+      await server.start();
+
+      const { data } = await request(getPort(), "GET", "/api/usage");
+      const body = data as Record<string, unknown>;
+      expect(body).toHaveProperty("totalTokens");
+      expect(body).toHaveProperty("input");
+      expect(body).toHaveProperty("output");
+      expect(body).toHaveProperty("cacheRead");
+      expect(body).toHaveProperty("cacheWrite");
+      expect(body).toHaveProperty("cost");
+      expect(body).toHaveProperty("turns");
+    });
+  });
+
+  describe("GET /api/sessions with discordSessionStores", () => {
+    it("returns sessions from discord stores", async () => {
+      cronScheduler = new CronScheduler();
+      const now = new Date();
+      const mockStore: SessionStore = {
+        create: vi.fn(),
+        get: vi.fn(),
+        findByKey: vi.fn(),
+        addMessage: vi.fn(),
+        getMessages: vi.fn().mockResolvedValue([]),
+        delete: vi.fn(),
+        list: vi.fn().mockResolvedValue([
+          {
+            id: "sess-1",
+            agentId: "bot-1",
+            lastActiveAt: now,
+            metadata: {
+              key: "ch-123",
+              threadId: "t-1",
+              channelName: "general",
+              guildName: "Test Guild",
+            },
+          },
+        ]),
+        clearMessages: vi.fn(),
+        setMessages: vi.fn(),
+        setMetadata: vi.fn(),
+        getSessionManager: vi.fn(),
+      };
+      const discordSessionStores = new Map([["bot-1", mockStore]]);
+
+      server = new ApiServer({ port: 0 }, { cronScheduler, discordSessionStores });
+      await server.start();
+
+      const { status, data } = await request(getPort(), "GET", "/api/sessions");
+      expect(status).toBe(200);
+      const sessions = data as Array<Record<string, unknown>>;
+      expect(sessions).toHaveLength(1);
+      expect(sessions[0].id).toBe("sess-1");
+      expect(sessions[0].agentId).toBe("bot-1");
+      expect(sessions[0].channelName).toBe("general");
+      expect(sessions[0].guildName).toBe("Test Guild");
+      expect(sessions[0].source).toBe("discord");
+    });
+
+    it("returns session array format (not wrapped object)", async () => {
+      cronScheduler = new CronScheduler();
+      server = new ApiServer({ port: 0 }, { cronScheduler });
+      await server.start();
+
+      const { status, data } = await request(getPort(), "GET", "/api/sessions");
+      expect(status).toBe(200);
+      expect(Array.isArray(data)).toBe(true);
     });
   });
 });
