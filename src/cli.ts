@@ -676,7 +676,7 @@ async function main() {
   logger.info(`Loaded ${config.agents.length} agent(s)`);
 
 
-  const runtime = await createRuntime({ config, apiPort: getApiPort() });
+  const runtime = await createRuntime({ config, configPath, apiPort: getApiPort() });
 
   logger.info("Running... Press Ctrl+C to stop");
 

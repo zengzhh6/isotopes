@@ -27,6 +27,7 @@ import {
   ensureDirectories,
 } from "./paths.js";
 import { HotReloadManager } from "../workspace/index.js";
+import { ConfigReloader } from "../workspace/config-reloader.js";
 import { ApiServer } from "../api/server.js";
 import { CronScheduler } from "../automation/cron-job.js";
 import { HeartbeatManager } from "../automation/heartbeat.js";
@@ -43,6 +44,7 @@ const log = createLogger("runtime");
 
 export interface RuntimeOptions {
   config: IsotopesConfigFile;
+  configPath?: string;
   apiPort?: number;
 }
 
@@ -62,7 +64,7 @@ export interface Runtime {
 // ---------------------------------------------------------------------------
 
 export async function createRuntime(opts: RuntimeOptions): Promise<Runtime> {
-  const { config, apiPort } = opts;
+  const { config, configPath, apiPort } = opts;
 
   await ensureDirectories();
 
@@ -364,11 +366,25 @@ export async function createRuntime(opts: RuntimeOptions): Promise<Runtime> {
     }
   }
 
+  // Config reloader — watches config file for hot-reload
+  let configReloader: ConfigReloader | undefined;
+  if (configPath) {
+    configReloader = new ConfigReloader(configPath);
+    try {
+      await configReloader.start();
+      log.info(`Config reloader watching ${configPath}`);
+    } catch (err) {
+      log.warn(`Config reloader failed to start: ${err instanceof Error ? err.message : String(err)}`);
+      configReloader = undefined;
+    }
+  }
+
   // API server
   const apiServer = new ApiServer(
     { port: apiPort ?? 2712 },
     {
       cronScheduler,
+      configReloader,
       agentManager,
       usageTracker,
       uiRegistry: pluginManager.getUIRegistry(),
@@ -392,6 +408,7 @@ export async function createRuntime(opts: RuntimeOptions): Promise<Runtime> {
       try { await t.stop(); } catch { /* ignore */ }
     }
     await pluginManager.shutdown();
+    if (configReloader) configReloader.stop();
     await apiServer.stop();
     sessionStoreManager.destroyAll();
 
