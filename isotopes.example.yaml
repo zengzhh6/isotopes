@@ -220,7 +220,6 @@ subagent:
 # PLUGINS — optional plugin configurations (keyed by plugin id)
 # =============================================================================
 # plugins:
-#   my-plugin:
-#     enabled: true
+#   search:
 #     config:
-#       apiKey: ${MY_PLUGIN_KEY}
+#       apiKey: "YOUR_KEY_HERE"

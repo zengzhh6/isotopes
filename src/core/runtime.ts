@@ -363,10 +363,16 @@ export async function createRuntime(opts: RuntimeOptions): Promise<Runtime> {
   }
 
   // API server
+  // Lightweight configReloader shim so GET /api/config can serve the loaded config.
+  // A full ConfigReloader (with file-watching) requires a config file path that
+  // RuntimeOptions doesn't carry; this shim satisfies the RouteDeps interface.
+  const configReloader = { getConfig: () => config } as import("../workspace/config-reloader.js").ConfigReloader;
+
   const apiServer = new ApiServer(
     { port: apiPort ?? 2712 },
     {
       cronScheduler,
+      configReloader,
       agentManager,
       usageTracker,
       uiRegistry: pluginManager.getUIRegistry(),
